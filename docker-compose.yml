@@ -1,0 +1,82 @@
+# Secure Data Wipe: API + web UI, local blockchain, and a Caddy front door with HTTPS.
+#   cp docker.env.example .env      (edit it)
+#   docker compose up -d --build
+# Then open https://<SITE_ADDRESS>/
+name: secure-data-wipe
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true                       # only volumes and tmpfs are writable
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 256
+
+services:
+  hardhat:
+    <<: *hardened
+    image: ${SDW_CHAIN_IMAGE:-secure-data-wipe-chain:local}
+    build:
+      context: .
+      target: chain
+    # Local dev chain. Reachable only on the compose network (no published port).
+    tmpfs: ["/tmp"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8545',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'eth_blockNumber',params:[]})}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  api:
+    <<: *hardened
+    image: ${SDW_IMAGE:-secure-data-wipe:local}
+    build:
+      context: .
+      target: api
+    depends_on:
+      hardhat:
+        condition: service_healthy
+    tmpfs: ["/tmp"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      DATA_DIR: /data
+      RPC_URL: http://hardhat:8545
+      CHAIN_ID: "31337"
+      TRUST_PROXY: "1"                  # one reverse proxy (Caddy) in front
+      ORG_NAME: ${ORG_NAME:-Secure Data Wipe}
+      JWT_SECRET: ${JWT_SECRET:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      TECH_PASSWORD: ${TECH_PASSWORD:-}
+      AUDITOR_PASSWORD: ${AUDITOR_PASSWORD:-}
+    volumes:
+      - data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  proxy:
+    <<: *hardened
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    cap_add: [NET_BIND_SERVICE]         # ports 80 and 443 inside the container
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+      TLS_MODE: ${TLS_MODE:-auto}
+    ports:
+      - "${HTTP_PORT:-80}:80"           # redirects to HTTPS; also used to obtain certificates
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data                # certificates and keys
+      - caddy_config:/config
+
+volumes:
+  data:
+  caddy_data:
+  caddy_config:

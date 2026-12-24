@@ -1,0 +1,16 @@
+.git
+.github
+**/node_modules
+**/.env
+**/.env.*
+!**/.env.example
+**/data
+**/wipe-zone/*
+**/agent_state.json
+**/agent_config.json
+**/certificates
+**/__pycache__
+**/*.pyc
+**/*.log
+**/*.zip
+**/*.pem
